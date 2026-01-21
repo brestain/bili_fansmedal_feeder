@@ -20,4 +20,5 @@ build.bat
 *.log
 *.yaml
 dist/
+test_*
 
