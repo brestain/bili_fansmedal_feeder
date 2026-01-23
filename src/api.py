@@ -154,42 +154,47 @@ class BiliApi:
             log.debug("[粉丝牌API] 调用 MedalWall (使用 app 端签名认证)")
 
         # 使用 SingableDict 自动添加签名
-        async with self.session.get(url, params=SingableDict(params).signed, headers=self.headers) as resp:
-            resp_data = await resp.json()
-            if resp_data.get("code") != 0:
-                error_msg = resp_data.get("message", "未知错误")
-                error_code = resp_data.get("code", -1)
-                log.error(f"[粉丝牌API] MedalWall 接口失败: code={error_code}, message={error_msg}")
-                raise BiliApiError(error_code, error_msg)
+        try:
+            async with self.session.get(url, params=SingableDict(params).signed, headers=self.headers) as resp:
+                resp_data = await resp.json()
+                if resp_data.get("code") != 0:
+                    error_msg = resp_data.get("message", "未知错误")
+                    error_code = resp_data.get("code", -1)
+                    log.error(f"[粉丝牌API] MedalWall 接口失败: code={error_code}, message={error_msg}")
+                    raise BiliApiError(error_code, error_msg)
 
-            data = resp_data.get("data", {})
-            medal_list = data.get("list", [])
+                data = resp_data.get("data", {})
+                medal_list = data.get("list", [])
 
-            for item in medal_list:
-                medal_info = item.get("medal_info", {})
-                target_id = medal_info.get("target_id", 0)
-                link = item.get("link", "")
-                room_id = self.extractRoomIdFromLink(link)
-                converted_item = {
-                    "medal": {
-                        "target_id": target_id,
-                        "level": medal_info.get("level", 0),
-                        "medal_name": medal_info.get("medal_name", ""),
-                        "today_feed": medal_info.get("today_feed", 0),
-                        "intimacy": medal_info.get("intimacy", 0),
-                        "next_intimacy": medal_info.get("next_intimacy", 0),
-                    },
-                    "anchor_info": {
-                        "nick_name": item.get("target_name", "未知"),
-                        "face": item.get("target_icon", ""),
-                    },
-                    "room_info": {
-                        "room_id": room_id,
-                    },
-                    "live_status": item.get("live_status", 0),
-                }
-                yield converted_item
-
+                for item in medal_list:
+                    medal_info = item.get("medal_info", {})
+                    target_id = medal_info.get("target_id", 0)
+                    link = item.get("link", "")
+                    room_id = self.extractRoomIdFromLink(link)
+                    converted_item = {
+                        "medal": {
+                            "target_id": target_id,
+                            "level": medal_info.get("level", 0),
+                            "medal_name": medal_info.get("medal_name", ""),
+                            "today_feed": medal_info.get("today_feed", 0),
+                            "intimacy": medal_info.get("intimacy", 0),
+                            "next_intimacy": medal_info.get("next_intimacy", 0),
+                        },
+                        "anchor_info": {
+                            "nick_name": item.get("target_name", "未知"),
+                            "face": item.get("target_icon", ""),
+                        },
+                        "room_info": {
+                            "room_id": room_id,
+                        },
+                        "live_status": item.get("live_status", 0),
+                    }
+                    yield converted_item
+        except asyncio.TimeoutError:
+            print("请求 B站 API 超时，跳过本次操作...")
+            # 可以选择返回空或者重试
+        except Exception as e:
+            print(f"发生未知网络错误: {e}")
 
 
     async def likeInteractV3(self, room_id: int, up_id: int, self_uid: int):
