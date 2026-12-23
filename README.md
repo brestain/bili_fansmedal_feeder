@@ -50,6 +50,10 @@ WATCH_CYCLE_MINUTES: 16
 HEARTBEAT_INTERVAL_SECONDS: 20
 ```
 
+**Windows 一键启动**　确认上面的配置和公开互动开关后，双击项目根目录的 `start.cmd`。它会在后台启动主程序和看板，用默认浏览器打开[本机看板](http://127.0.0.1:8765/)。重复打开会复用已就绪的服务。关闭网页后任务仍会运行。
+
+如果要只读查询或在终端前台运行，可使用以下命令。
+
 ```powershell
 # 只读查询，房间号可替换
 .\.venv\Scripts\python.exe check_medal_progress.py 8578319
