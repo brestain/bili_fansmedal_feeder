@@ -1,10 +1,12 @@
 import json
 import os
 import sys
+import time
+from pathlib import Path
+from contextlib import suppress
 from loguru import logger
 import warnings
 import asyncio
-import aiohttp
 import itertools
 from src import BiliUser
 
@@ -43,7 +45,15 @@ try:
         with open(config_path, "r", encoding="utf-8") as f:
             users = yaml.load(f, Loader=yaml.FullLoader)
     config = {
+        "AUTO_LIGHT": users.get("AUTO_LIGHT", 0),
+        "AUTO_LIKE": users.get("AUTO_LIKE", 0),
+        "LIKE_MODE": users.get("LIKE_MODE", "api"),
+        "AUTO_DANMAKU": users.get("AUTO_DANMAKU", 0),
         "VERBOSE_LOG": users.get("VERBOSE_LOG", 1),  # 默认1表示详细日志
+        "WATCHINGLIVE": users.get("WATCHINGLIVE", 32),
+        "WATCH_CONCURRENCY": users.get("WATCH_CONCURRENCY", 1),
+        "WATCH_CYCLE_MINUTES": users.get("WATCH_CYCLE_MINUTES", 16),  # 单次观看周期时长（分钟）
+        "HEARTBEAT_INTERVAL_SECONDS": users.get("HEARTBEAT_INTERVAL_SECONDS", 20),  # 心跳间隔（秒）
     }
     # 根据 VERBOSE_LOG 配置设置日志级别
     verbose_log = config.get("VERBOSE_LOG", 1)
@@ -55,12 +65,12 @@ try:
         colorize=True,
         format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> <blue> {extra[user]} </blue> <level>{message}</level>",
         backtrace=True,
-        diagnose=True,
+        diagnose=False,
         level=log_level,
     )
     log = logger.bind(user="B站粉丝勋章自动挂亲密度小助手")
 except Exception as e:
-    log.error(f"读取配置文件失败,请检查配置文件格式是否正确: {e}")
+    log.error(f"读取配置文件失败,请检查配置文件格式是否正确（{type(e).__name__}）")
     exit(1)
 
 
@@ -87,10 +97,35 @@ def _add_user_file_logger(user_id: int, user_name: str):
     )
 
 
+async def report_status(accounts):
+    """供本地只读页面区分正常等待与过期日志，不写入登录凭据。"""
+    path = Path(base_dir) / ".feeder-status.json"
+    temp = path.with_suffix(f".{os.getpid()}.tmp")
+    warned = False
+    try:
+        while True:
+            state = {"updated": time.time(), "pid": os.getpid(),
+                     "accounts": [u.mid for u in accounts if u.isLogin],
+                     "watching": {str(u.mid): {"limit": u.watch_concurrency,
+                                               "targets": list(u.active_watches)}
+                                  for u in accounts if u.isLogin}}
+            try:
+                temp.write_text(json.dumps(state), encoding="utf-8")
+                temp.replace(path)
+            except OSError:
+                if not warned:
+                    log.warning("无法更新本地看板状态文件，任务继续执行")
+                    warned = True
+            await asyncio.sleep(5)
+    finally:
+        with suppress(OSError, ValueError, AttributeError):
+            if json.loads(path.read_text(encoding="utf-8")).get("pid") == os.getpid():
+                path.unlink()
+
+
 @log.catch
 async def main():
     messageList = []
-    session = aiohttp.ClientSession(trust_env=True)
     biliUsers = []  # 保存 BiliUser 对象引用
     initTasks = []
     startTasks = []
@@ -101,12 +136,13 @@ async def main():
                 user["access_key"],
                 user.get("white_uid", ""),
                 user.get("banned_uid", ""),
-                config,
+                {key: user.get(key, value) for key, value in config.items()},
             )
             biliUsers.append(biliUser)  # 保存引用
             initTasks.append(biliUser.init())
             startTasks.append(biliUser.start())
             catchMsg.append(biliUser.sendmsg())
+    status_task = asyncio.create_task(report_status(biliUsers))
     try:
         # 先执行初始化任务
         await asyncio.gather(*initTasks)
@@ -122,23 +158,33 @@ async def main():
         # messageList = messageList + list(itertools.chain.from_iterable(await asyncio.gather(*catchMsg)))
         messageList.append(f"任务执行失败: {e}")
     finally:
+        status_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await status_task
         messageList = messageList + list(
             itertools.chain.from_iterable(await asyncio.gather(*catchMsg))
         )
     [log.info(message) for message in messageList]
-    await session.close()
 
 
 def run(*args, **kwargs):
-    loop = asyncio.new_event_loop()
-    # main() 中的 watchinglive() 是无限循环，会一直运行
-    loop.run_until_complete(main())
-    # 正常情况下不会执行到这里，除非发生异常
-    log.warning("任务意外退出。")
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        log.info("已停止主程序。")
 
 
 if __name__ == "__main__":
+    if os.name == "nt":
+        import msvcrt
+
+        # 持有至进程退出，避免启动慢或状态文件过期时重复运行任务。
+        instance_lock = open(".feeder.lock", "a+b")
+        instance_lock.seek(0)
+        try:
+            msvcrt.locking(instance_lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except PermissionError:
+            log.error("当前目录已有主程序运行。")
+            sys.exit(1)
     log.info("启动守护模式，任务将持续运行。")
-    # 由于 watchinglive() 是无限循环，任务会一直运行，不需要调度器
-    # 直接运行一次即可，任务内部会持续执行
     run()

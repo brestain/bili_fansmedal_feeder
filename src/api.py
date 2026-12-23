@@ -72,10 +72,10 @@ def retry(tries=3, interval=1):
                         else:
                             raise e
                     if count > tries:
-                        log.error(f"API {urlparse(args[1]).path} 调用出现异常: {str(e)}")
+                        log.error(f"API {urlparse(args[1]).path} 调用出现异常: {type(e).__name__}")
                         raise e
                     else:
-                        # log.error(f"API {urlparse(args[1]).path} 调用出现异常: {str(e)}，重试中，第{count}次重试")
+                        # log.error(f"API {urlparse(args[1]).path} 调用出现异常: {type(e).__name__}，重试中，第{count}次重试")
                         await asyncio.sleep(interval)
                     func.isRetryable = True
                 else:
@@ -111,6 +111,25 @@ class BiliApiError(Exception):
         return self.msg
 
 
+EMOTICONS = (
+    "(⌒▽⌒).",
+    "（￣▽￣）.",
+    "(=・ω・=).",
+    "(｀・ω・´).",
+    "(〜￣△￣)〜.",
+    "(･∀･).",
+    "(°∀°)ﾉ.",
+    "(￣3￣).",
+    "╮(￣▽￣)╭.",
+    "_(:3」∠)_.",
+    "(^・ω・^ ).",
+    "(●￣(ｴ)￣●).",
+    "ε=ε=(ノ≧∇≦)ノ.",
+    "⁄(⁄ ⁄•⁄ω⁄•⁄ ⁄)⁄.",
+    "←◡←.",
+)
+
+
 class BiliApi:
     headers = {
         "User-Agent": "Mozilla/5.0 BiliDroid/6.73.1 (bbcallen@gmail.com) os/android model/Mi 10 Pro mobi_app/android build/6731100 channel/xiaomi innerVer/6731110 osVer/12 network/2",
@@ -120,6 +139,7 @@ class BiliApi:
     def __init__(self, u: BiliUser, s: ClientSession):
         self.u = u
         self.session = s
+        self.headers = self.headers.copy()
 
     def __check_response(self, resp: dict) -> dict:
         if resp["code"] != 0 or ("mode_info" in resp["data"] and resp["message"] != ""):
@@ -187,34 +207,69 @@ class BiliApi:
                         "room_info": {
                             "room_id": room_id,
                         },
-                        "live_status": item.get("live_status", 0),
+                        "live_status": item.get("live_status"),
                     }
                     yield converted_item
         except asyncio.TimeoutError:
             print("请求 B站 API 超时，跳过本次操作...")
             # 可以选择返回空或者重试
         except Exception as e:
-            print(f"发生未知网络错误: {e}")
+            print(f"发生未知网络错误: {type(e).__name__}")
 
 
-    async def likeInteractV3(self, room_id: int, up_id: int, self_uid: int):
+    async def getLitMedalRoomIds(self):
+        """勋章墙在下播后可能没有链接，粉丝团列表还保留房间号。"""
+        url = "https://api.live.bilibili.com/xlive/app-ucenter/v1/fansMedal/panel"
+        rooms = {}
+        page = 1
+        while True:
+            params = SingableDict(access_key=self.u.access_key, appkey=Crypto.APPKEY,
+                                  actionKey="appkey", ts=int(time.time()), page=page, page_size=50)
+            data = await self.__get(url, params=params.signed, headers=self.headers)
+            for key in ("special_list", "list"):
+                for item in data.get(key) or []:
+                    medal = item.get("medal") or {}
+                    if medal.get("uid") != self.u.mid or medal.get("is_lighted") != 1:
+                        continue
+                    target = medal.get("target_id")
+                    room = (item.get("room_info") or {}).get("room_id")
+                    if target and room:
+                        rooms[target] = room
+            info = data.get("page_info") or {}
+            total = info.get("total_page")
+            if (total and page >= total) or (not total and not info.get("has_more")):
+                return rooms
+            next_page = info.get("next_page") or page + 1
+            if next_page <= page or page >= 100:
+                return rooms
+            page = next_page
+
+    async def _post_interaction(self, url, **kwargs):
+        # 超时后服务端可能已收到，不能复用会自动重试的 __post。
+        async with self.session.post(url, headers=self.headers, allow_redirects=False, **kwargs) as resp:
+            # 限制页可能只返回 HTML 或空正文，读取 JSON 前先识别 HTTP 状态。
+            if resp.status in (412, 429):
+                raise BiliApiError(resp.status, "平台限制了本次互动")
+            result = await resp.json()
+            data = result.get("data")
+            blocked = isinstance(data, dict) and "mode_info" in data and result.get("message")
+            if result.get("code") != 0 or blocked:
+                raise BiliApiError(result.get("code", -1), result.get("message", ""))
+            return data
+
+    async def likeInteractV3(self, room_id: int, up_id: int, self_uid: int, count: int = 1):
         url = "https://api.live.bilibili.com/xlive/app-ucenter/v1/like_info_v3/like/likeReportV3"
         data = {
             "access_key": self.u.access_key,
             "actionKey": "appkey",
             "appkey": Crypto.APPKEY,
-            "click_time": 1,
+            "ts": int(time.time()),
+            "click_time": count,
             "room_id": room_id,
             "anchor_id": up_id,
-            "uid": up_id,
+            "uid": self_uid,
         }
-        self.headers.update(
-            {
-                "Content-Type": "application/x-www-form-urlencoded",
-            }
-        ),
-        # for _ in range(3):
-        await self.__post(url, data=SingableDict(data).signed, headers=self.headers)
+        return await self._post_interaction(url, data=SingableDict(data).signed)
 
     async def shareRoom(self, room_id: int):
         """
@@ -236,28 +291,11 @@ class BiliApi:
         ),
         await self.__post(url, data=SingableDict(data).signed, headers=self.headers)
 
-    async def sendDanmaku(self, room_id: int) -> str:
+    async def sendDanmaku(self, room_id: int, message: str):
         """
         发送弹幕
         """
         url = "https://api.live.bilibili.com/xlive/app-room/v1/dM/sendmsg"
-        danmakus = [
-            "(⌒▽⌒).",
-            "（￣▽￣）.",
-            "(=・ω・=).",
-            "(｀・ω・´).",
-            "(〜￣△￣)〜.",
-            "(･∀･).",
-            "(°∀°)ﾉ.",
-            "(￣3￣).",
-            "╮(￣▽￣)╭.",
-            "_(:3」∠)_.",
-            "(^・ω・^ ).",
-            "(●￣(ｴ)￣●).",
-            "ε=ε=(ノ≧∇≦)ノ.",
-            "⁄(⁄ ⁄•⁄ω⁄•⁄ ⁄)⁄.",
-            "←◡←.",
-        ]
         params = {
             "access_key": self.u.access_key,
             "actionKey": "appkey",
@@ -266,20 +304,12 @@ class BiliApi:
         }
         data = {
             "cid": room_id,
-            "msg": random.choice(danmakus),
+            "msg": message,
             "rnd": int(time.time()),
             "color": "16777215",
             "fontsize": "25",
         }
-        self.headers.update(
-            {
-                "Content-Type": "application/x-www-form-urlencoded",
-            }
-        ),
-        resp = await self.__post(
-            url, params=SingableDict(params).signed, data=data, headers=self.headers
-        )
-        return json.loads(resp["mode_info"]["extra"])["content"]
+        return await self._post_interaction(url, params=SingableDict(params).signed, data=data)
 
     async def loginVerift(self):
         """
@@ -333,6 +363,18 @@ class BiliApi:
             "target_id": uid,
         }
         return await self.__get(url, params=SingableDict(params).signed, headers=self.headers)
+
+    async def getActivatedMedalInfo(self, target_id: int):
+        """当前粉丝团任务、免费亲密度余额及储蓄上限状态。"""
+        url = "https://api.live.bilibili.com/xlive/app-ucenter/v1/fansMedal/GetActivatedMedalInfo"
+        params = SingableDict({
+            "access_key": self.u.access_key,
+            "actionKey": "appkey",
+            "appkey": Crypto.APPKEY,
+            "ts": int(time.time()),
+            "target_id": target_id,
+        })
+        return await self.__get(url, params=params.signed, headers=self.headers)
 
     async def getUserMedalInfo(self, uid: int, up_uid: int):
         """
@@ -390,11 +432,11 @@ class BiliApi:
         try:
             result = await self.__post(url, data=SingableDict(data).signed, headers=self.headers)
             log = logger.bind(user=self.u.name if hasattr(self.u, 'name') else 'Unknown')
-            log.debug(f"[entryRoom] 进入直播间响应: {result}")
+            log.debug(f"[entryRoom] 进入直播间请求成功")
             return result
         except Exception as e:
             log = logger.bind(user=self.u.name if hasattr(self.u, 'name') else 'Unknown')
-            log.error(f"[entryRoom] 进入直播间失败: {e}")
+            log.error(f"[entryRoom] 进入直播间失败: {type(e).__name__}")
             raise
 
     async def heartbeat(
@@ -487,11 +529,11 @@ class BiliApi:
             result = await self.__post(url, data=SingableDict(data).signed, headers=self.headers)
             # 记录心跳包响应（用于调试）
             log = logger.bind(user=self.u.name if hasattr(self.u, 'name') else 'Unknown')
-            log.debug(f"[heartbeat] 心跳#{seq_id} 响应: {result}")
+            log.debug(f"[heartbeat] 心跳#{seq_id} 请求成功")
             return result
         except Exception as e:
             log = logger.bind(user=self.u.name if hasattr(self.u, 'name') else 'Unknown')
-            log.error(f"[heartbeat] 请求失败: {e} | ctx={debug_info}")
+            log.error(f"[heartbeat] 请求失败: {type(e).__name__} | ctx={debug_info}")
             raise
 
     async def wearMedal(self, medal_id: int):
@@ -591,7 +633,7 @@ class BiliApi:
                         return room_id
         except Exception as e:
             log = logger.bind(user=self.u.name if hasattr(self.u, 'name') else 'Unknown')
-            log.debug(f"通过UID {uid} 获取room_id失败: {e}")
+            log.debug(f"通过UID {uid} 获取room_id失败: {type(e).__name__}")
         
         # 如果方法1失败，返回0
         return 0
@@ -599,7 +641,7 @@ class BiliApi:
     async def getRoomInfo(self, room_id: int):
         """
         获取直播间信息
-        统一返回格式: {"room_info": {"room_id": int, "live_status": int, "title": str}}
+        统一返回格式: {"room_info": {"room_id": int, "uid": int, "live_status": int, "title": str}}
         """
         log = logger.bind(user=self.u.name if hasattr(self.u, 'name') else 'Unknown')
         
@@ -619,7 +661,9 @@ class BiliApi:
                     return {
                         "room_info": {
                             "room_id": data.get("room_id"),
-                            "live_status": data.get("live_status", 0),
+                            "short_id": data.get("short_id"),
+                            "uid": data.get("uid"),
+                            "live_status": data.get("live_status"),
                             "title": data.get("title", ""),
                         }
                     }

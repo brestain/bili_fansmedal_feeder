@@ -21,4 +21,13 @@ build.bat
 *.yaml
 dist/
 test_*
-
+access_key.txt
+interactions.sqlite3*
+.launcher.lock
+.launcher.ico
+.feeder.lock
+*.lnk
+*.py[cod]
+.pytest_cache/
+.env
+.env.local

@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>运行概览 · 粉丝团助手</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#19263d;--sub:#66758b;--line:#e2e8f0;--blue:#4059dc;--muted:#8a97ab}
+body{margin:0;background:#f5f7fb;color:var(--ink);font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+header,.panel,article{background:#fff;border:1px solid var(--line)}
+header{border-width:0 0 1px}
+main,header>div{max-width:1220px;padding:0 36px;margin:auto}
+.flex,button,.tag,.icon,.tabs,.avatar,.metric{display:flex;align-items:center;gap:9px}
+.between{justify-content:space-between}
+header>div{height:68px}
+.logo{font-size:18px;letter-spacing:.3px;font-weight:700}
+.icon,.avatar{justify-content:center;width:38px;height:38px;border-radius:11px;background:var(--soft);color:var(--accent);flex-shrink:0}
+.logo .icon{background:var(--blue);color:#fff;width:36px;height:36px}
+svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.logo svg{width:25px;height:25px}
+.sep{height:17px;border-left:1px solid var(--line);margin:0 8px}
+small,.small{font-size:13px;color:var(--sub);font-weight:400}
+header small{letter-spacing:0}
+.avatar{border-radius:50%;font-size:15px;font-weight:600;width:35px;height:35px;background:#e9edff;color:#4156c0}
+#account{font-weight:600}
+.title{margin:30px 0 20px}
+h1,h2,p{margin:0}
+h1{font-size:26px;letter-spacing:.5px}h2{font-size:17px}
+button,select,input{font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;background:#fff;padding:8px 14px}
+button,select{cursor:pointer}
+button:hover{background:#f5f7ff;color:var(--blue)}
+button:disabled{opacity:.65;cursor:wait}
+button svg,.small svg{width:16px;height:16px}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:22px}
+article,.panel{border-radius:14px;box-shadow:0 2px 4px #17274903}
+article{padding:20px 22px;position:relative}
+article .icon{position:absolute;right:20px;top:18px}
+article .icon svg{width:21px;height:21px}
+.metric{font-size:31px;line-height:1.25;font-weight:650;margin:9px 0 7px;min-height:39px;gap:6px}
+.metric span{color:var(--muted);font-size:16px;font-weight:400;align-self:end;padding-bottom:4px}
+#state{font-size:23px;gap:10px}
+#state:before,.dot:before{content:"";width:8px;height:8px;background:currentColor;border-radius:100%;display:inline-block}
+#state:before{color:#93a0b6;box-shadow:0 0 0 4px #f2f4f9;margin-left:3px}
+#state.active:before{color:#11aa81;box-shadow:0 0 0 4px #e1f8ef}
+.cap{font-size:13px;color:var(--sub)}
+.panel{overflow:hidden;margin-bottom:18px}
+.tools{padding:19px 22px;gap:14px;flex-wrap:wrap}
+.tabs{gap:3px;border-radius:9px;background:#f1f4f9;padding:3px}
+.tabs button{color:var(--sub);font-size:13px;padding:5px 14px;background:transparent;border:0;border-radius:7px}
+.tabs button.chosen{color:var(--blue);background:#fff;box-shadow:0 1px 4px #2439621a;font-weight:600}
+.search{position:relative}
+.search svg{width:16px;position:absolute;left:11px;color:#92a0b4}
+input{width:195px;padding:7px 10px 7px 34px;font-size:13px}
+input:focus{outline:2px solid #bdc9ff}
+input::placeholder{color:#95a1b5}
+.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;text-align:center;white-space:nowrap}
+th,td{padding:13px 16px;border-block:1px solid #edf0f5}
+th{background:#f8fafd;font-weight:500;font-size:13px;color:var(--sub);padding-block:11px}
+th:first-child,td:first-child{text-align:left;padding-left:23px}
+tr:hover td{background:#fafbff}
+.name{font-weight:600;font-size:14px}
+.name small{display:block;font-size:12px;margin-top:2px}
+.name .avatar{width:36px;height:36px;font-size:14px}
+.tag{display:inline-flex;justify-content:center;gap:6px;font-size:12px;line-height:24px;border-radius:6px;padding:0 9px;color:#69788e;background:#f2f5f8}
+.dot:before{width:6px;height:6px}
+.live{color:#da4069;background:#fff0f4}
+.loop{color:#6854c0;background:#f3f0ff}
+.lit{color:#087f69;background:#e4f7f1}
+.off{color:var(--muted);font-size:13px}
+.dash{color:#b1bdce}
+.done{color:#0a886e;font-weight:600}.saved{color:var(--blue);font-weight:600}
+.foot{padding:14px 22px;gap:10px;flex-wrap:wrap}
+#pages button{padding:3px 10px}
+#pages button:disabled{opacity:.4;cursor:default}
+#history{border-top:1px solid var(--line);max-height:245px;overflow:auto}
+#history p{padding:10px 22px;border-bottom:1px solid #f1f4f8;font-size:13px}
+time{color:var(--sub);display:inline-block;width:180px}
+summary{padding:17px 22px;cursor:pointer;font-weight:600}
+summary small{margin-left:16px;font-size:12px}
+#notice{padding:10px 16px;margin-bottom:14px;background:#fff3da;color:#865415;border-radius:10px}
+footer{text-align:center;font-size:12px;color:var(--sub);margin:17px 0 32px}
+[hidden]{display:none!important}
+@media(max-width:920px){main,header>div{padding:0 16px}.cards{grid-template-columns:repeat(2,1fr);gap:10px}.tools{padding:15px}.tools>div{flex-wrap:wrap}input{width:155px}.title{margin:20px 0 15px}}
+@media(max-width:600px){.logo small,.sep,#stamp{display:none}article{padding:14px}article .icon{width:26px;height:26px;right:10px;top:10px}article .icon svg{width:16px;height:16px}.cap{font-size:11px}.metric{font-size:26px;margin:5px 0}#state{font-size:19px}summary small{display:block;margin:5px 0 0}.search,input{width:100%}h1{font-size:22px}header>div{height:58px}.tabs button{padding:5px 12px}th,td{padding:11px}th:first-child,td:first-child{padding-left:14px}}
+</style>
+</head>
+<body>
+<header><div class="flex between">
+<div class="logo flex"><span class="icon"><svg viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="19" height="15" rx="4"/><path d="M7 2.5 11 6.5m6-4-4 4M8 12v3m8-3v3"/></svg></span>粉丝团助手<span class="sep"></span><small>本地监控</small></div>
+<div class="flex"><select id="accounts" aria-label="切换账号" hidden></select><span class="avatar" id="initial">·</span><span id="account">读取中</span></div>
+</div></header>
+<main>
+<div class="title flex between"><h1>运行概览</h1><div class="flex"><small id="stamp">正在同步勋章数据…</small><button id="refresh"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.1 6.4M20 5v6h-6"/></svg><span>刷新</span></button></div></div>
+<div id="notice" role="status" hidden></div>
+<section class="cards">
+<article style="--soft:#edf0ff;--accent:#465ddd">
+<span class="icon"><svg viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg></span>
+<small>主程序</small><div class="metric" id="state">检测中</div><div id="last" class="cap">等待状态更新</div>
+</article>
+<article style="--soft:#ffedf3;--accent:#e84e78"><span class="icon"><svg viewBox="0 0 24 24"><path d="M5 5a10 10 0 0 0 0 14M8 8a6 6 0 0 0 0 8m8-8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/></svg></span>
+<small>正在直播</small><div class="metric" id="live">—</div><div class="cap" id="offline">主播开播状态</div></article>
+<article style="--soft:#e3f8f1;--accent:#00987a"><span class="icon"><svg viewBox="0 0 24 24"><path d="M8 16c0-3-3-3-3-8a7 7 0 0 1 14 0c0 5-3 5-3 8Zm1 3h6m-5 3h4m-2-6v-5l-2-2m2 2 2-2"/></svg></span>
+<small>灯牌已点亮</small><div class="metric" id="lit">—</div><div class="cap" id="remaining">账号勋章墙</div></article>
+<article style="--soft:#fff3da;--accent:#cc850c"><span class="icon"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3.5"/><path d="M4 6v12c0 4.6 16 4.6 16 0V6M4 12c0 4.6 16 4.6 16 0"/></svg></span>
+<small>储蓄亲密度</small><div class="metric" id="saved">—</div><div class="cap">已点亮灯牌的储蓄合计</div></article>
+</section>
+<section class="panel">
+<div class="tools flex between"><h2>主播任务</h2>
+<div class="flex"><div class="tabs"><button data-filter="all" class="chosen">全部</button><button data-filter="live">直播中</button><button data-filter="lit">已点亮</button></div>
+<label class="flex search"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><input id="search" placeholder="搜索主播或勋章" type="search" aria-label="搜索主播或勋章"></label></div></div>
+<div class="scroll"><table><thead><tr><th>主播 / 勋章</th><th>直播状态</th><th>灯牌</th><th>观看</th><th>点赞</th><th>弹幕</th><th>储蓄</th><th>今日入账</th></tr></thead>
+<tbody id="rows"><tr><td colspan="8">正在查询账号任务…</td></tr></tbody></table></div>
+<div class="foot flex between small"><span id="count">按今日已完成轮次显示</span><div id="pages" class="flex"><button id="prev" aria-label="上一页">‹</button><span id="page"></span><button id="next" aria-label="下一页">›</button></div></div>
+</section>
+<details class="panel"><summary>最近运行记录 <small id="latest"></small></summary><div id="history"></div></details>
+<footer>本机只读 · 每 5 秒检查主程序，每 3 分钟同步勋章 · 北京时间</footer>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+const text=(id,value)=>$(id).textContent=value
+const colors=[['#e9edff','#4156c0'],['#ffe8ef','#bd3a67'],['#fff1d3','#af6a00'],['#e6f6f5','#068176'],['#efeafd','#7451b9']]
+let rows=[], filter='all', page=1, busy=false, index=0
+const size=8
+function el(tag,cls,label){
+ const node=document.createElement(tag);node.className=cls
+ if(label!=null)node.textContent=label
+ return node
+}
+function cell(tr,value,cls=''){
+ const td=el('td',cls)
+ td.append(value??'—');tr.append(td)
+}
+function render(){
+ const q=$('search').value.trim().toLowerCase()
+ const visible=rows.filter(r=>(filter==='all'||(filter==='live'?r.live===1:r.lit))&&
+   [r.name,r.medal,r.uid].some(v=>String(v).toLowerCase().includes(q)))
+ const total=Math.max(1,Math.ceil(visible.length/size))
+ page=Math.min(total,Math.max(page,1))
+ $('rows').replaceChildren()
+ for(const r of visible.slice((page-1)*size,page*size)){
+   const tr=el('tr',''), name=el('div','name flex'), avatar=el('span','avatar',Array.from(r.name)[0])
+   const [bg,fg]=colors[r.uid%colors.length]
+   avatar.style.background=bg;avatar.style.color=fg
+   const label=el('div','',r.name)
+   label.append(el('small','',r.medal+' · Lv.'+r.level))
+   name.append(avatar,label);cell(tr,name)
+   cell(tr,el('span','tag dot '+(r.watching?'lit':r.live===1?'live':r.live===2?'loop':''),
+              r.watching?'观看中':(['未开播','直播中','轮播'][r.live]||'未知')))
+   cell(tr,el('span',r.lit?'tag lit':'off',r.lit?'已点亮':'未点亮'))
+   r.tasks.forEach((n,i)=>{
+     const limit=r.limits?.[i]
+     cell(tr,n==null?'—':n+'/'+(limit??'—'),n==null?'dash':n>=Math.min(2,limit??2)?'done':'')
+   })
+   cell(tr,r.saved,r.saved?'saved':r.saved==null?'dash':'')
+   cell(tr,r.feed)
+   $('rows').append(tr)
+ }
+ if(!visible.length){
+   const tr=el('tr','');cell(tr,rows.length?'没有匹配的主播':'暂无可显示的数据')
+   tr.firstChild.colSpan=8;$('rows').append(tr)
+ }
+ text('count','共 '+visible.length+' 位主播　·　今日轮次 / 面板上限，助手每项最多做 2 轮，— 表示暂无数据')
+ text('page',page+' / '+total)
+ $('prev').disabled=page===1;$('next').disabled=page===total
+}
+function metric(id,n){
+ $(id).replaceChildren(String(n),el('span','','/ '+rows.length))
+}
+function update(data){
+ const watching=new Set(data.watching||[])
+ rows=(data.rows||[]).map(r=>({...r,watching:watching.has(r.uid)}))
+ rows.sort((a,b)=>Number(b.watching)-Number(a.watching))
+ const events=data.events||[], lit=rows.filter(r=>r.lit)
+ $('accounts').hidden=!(data.count>1)
+ if(data.count>1&&$('accounts').length!==data.count){
+   $('accounts').replaceChildren(...Array.from({length:data.count},(_,i)=>new Option('账号 '+(i+1),i)))
+ }
+ text('account',data.name||'账号未连接');text('initial',Array.from(data.name||'?')[0])
+ text('stamp',(data.updated?'勋章同步于 '+data.updated:'勋章尚未同步')+(data.likeMode?' · 点赞方式 '+data.likeMode:''))
+ text('state',data.mid?(data.running?'运行中':'未运行'):'状态未知')
+ $('state').classList.toggle('active',!!data.running)
+ text('last',data.running?(data.watchLimit?'同时观看 '+watching.size+' / '+data.watchLimit+' 间':'正在监控本机任务'):events.length?'上次活动 '+events[0][0].slice(0,16):'暂无运行记录')
+ if(rows.length){
+   metric('lit',lit.length);metric('live',rows.filter(r=>r.live===1).length)
+   text('offline',rows.filter(r=>r.live===2).length+' 位轮播 · '+rows.filter(r=>r.live===0).length+' 位未开播')
+   text('remaining',rows.length-lit.length+' 枚尚未点亮')
+   text('saved',lit.some(r=>r.saved==null)?'—':lit.reduce((s,r)=>s+r.saved,0))
+ }else{
+   for(const id of ['live','lit','saved','remaining','offline'])text(id,'—')
+ }
+ text('latest',events.length?events[0].join('　'):'暂无本机记录')
+ $('history').replaceChildren(...events.map(([when,msg])=>{
+   const p=el('p','');p.append(el('time','',when),msg);return p
+ }))
+ const warning=[data.error||(data.errors?'部分任务查询失败，缺失进度显示为 —':''),data.interactionNotice].filter(Boolean).join(' ')
+ $('notice').hidden=!warning;text('notice',warning)
+ render()
+}
+async function load(refresh=false){
+ if(busy)return
+ busy=true;$('refresh').disabled=true;$('accounts').disabled=true
+ if(refresh)$('refresh').lastElementChild.textContent='刷新中'
+ try{
+   const res=await fetch('/api/status?account='+index+(refresh?'&refresh=1':''),{cache:'no-store'})
+   if(!res.ok)throw Error()
+   update(await res.json())
+ }catch{
+   $('notice').hidden=false;text('notice','本地看板连接中断，当前显示上一次数据。')
+   text('state','状态未知');$('state').classList.remove('active')
+ }finally{
+   busy=false;$('refresh').disabled=false;$('accounts').disabled=false
+   $('refresh').lastElementChild.textContent='刷新'
+ }
+}
+document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{
+ filter=b.dataset.filter;page=1
+ document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('chosen',x===b))
+ render()
+})
+$('accounts').onchange=()=>{index=$('accounts').value;page=1;load()}
+$('search').oninput=()=>{page=1;render()}
+$('prev').onclick=()=>{page--;render()}
+$('next').onclick=()=>{page++;render()}
+$('refresh').onclick=()=>load(true)
+setInterval(()=>{if(!document.hidden)load()},5000)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()})
+load()
+</script>
+</body>
+</html>

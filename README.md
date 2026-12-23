@@ -1,152 +1,91 @@
 <p align="center">
-  <img src="bili_fansmedal_feeder_icon.png" width="200" height="200" alt="B站粉丝勋章自动挂亲密度小助手">
+  <img src="bili_fansmedal_feeder_icon.png" width="160" height="160" alt="粉丝勋章小助手">
 </p>
 
-<div align="center">
+# B 站粉丝团任务助手
 
-# 🎖️ B站粉丝勋章自动挂亲密度小助手 <a id="main"></a>
+程序按主播读取粉丝团任务面板，尝试免费点亮灯牌，完成观看、点赞和弹幕任务。日志把任务轮次、储蓄余额和勋章等级分分开显示。
 
-**适配了 B站粉丝勋章 2025年08月12日 新规则**
+> **示例配置会公开发弹幕。** 仅在北京时间 02:00 至 06:00（不含 06:00），向未开播且灯牌已点亮的房间发送。请先检查账号和主播范围。只想观察数据时，运行 `check_medal_progress.py` 即可。
 
-[![Python](https://img.shields.io/badge/Python-3.12.8-blue.svg)](https://www.python.org/)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+## 每位主播的每日任务
 
-</div>
+| 任务 | 每轮操作 | 面板奖励 | 助手每日最多 | 执行条件 |
+| --- | --- | --- | --- | --- |
+| 免费点亮 | 点赞 30 次 | 仅点亮 | 1 轮 | 开播、灯牌已熄灭且面板提供该任务 |
+| 观看直播 | 15 分钟 | +1 | 2 轮 | 已点亮、开播 |
+| 点赞 | 30 次 | +1 | 2 轮 | 已点亮、开播 |
+| 发送弹幕 | 1 条颜文字 | +1 | 2 轮 | 已点亮、下播、在指定时间内 |
 
----
+点亮后会重新取面板。若点赞奖励仍为零，当天还会尝试两轮点赞，连同点亮共计最多 90 次。面板上限因主播而异，实测出现过 2 轮和 10 轮。助手每项只做前两轮，已完成的轮次会跳过。储蓄已满时跳过奖励任务，程序不会消费、送礼或自动领取。
 
-## 📑 目录 <a id="目录"></a>
+**按每项两轮计算，当天最多 6 点任务奖励，等级分可能保持不变。** 实测独立 Chrome 可以免费点亮灯牌，点亮本身不加储蓄。另一次在已点亮的直播间，后台程序完成两轮点赞，任务从 0/2 变为 2/2，储蓄从 2 增到 4，勋章总分仍为 13。观看也已实测增加储蓄。下播弹幕的实际计分仍待验证。
 
-- [🎖️ B站粉丝勋章自动挂亲密度小助手 ](#️-b站粉丝勋章自动挂亲密度小助手-)
-  - [📑 目录 ](#-目录-)
-  - [📖 简介 ](#-简介-)
-      - [白嫖获取经验方式](#白嫖获取经验方式)
-      - [项目功能](#项目功能)
-- [🚀 快速开始 ](#-快速开始-)
-  - [Windows 使用](#windows-使用)
-  - [Linux 使用](#linux-使用)
-  - [Docker 使用](#docker-使用)
-  - [⚠️ 注意事项 ](#️-注意事项-)
-    - [观看优先级](#观看优先级)
-    - [效率说明](#效率说明)
-    - [配置建议](#配置建议)
-  - [✨ 功能特性 ](#-功能特性-)
-  - [🐛 问题反馈 ](#-问题反馈-)
-  - [⭐ 如果这个项目对你有帮助，欢迎 Star！](#-如果这个项目对你有帮助欢迎-star)
+规则可能因账号或主播而异，请核对 [B 站直播帮助中心](https://link.bilibili.com/p/help/index#/audience-fans-medal) 和 App 内的粉丝团页面。其他项目也记录了[任务轮次、储蓄和领取条件](https://github.com/andywang425/BLTH/blob/master/src/library/help-info/index.ts#L117-L145)。
 
----
+## 快速开始
 
-## 📖 简介 <a id="简介"></a>
+在项目根目录使用 Python 3.12。Windows PowerShell 示例见下方，其他环境见[用户使用指南](用户使用指南.md)。
 
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe logintool\login.py
+if (!(Test-Path users.yaml)) { Copy-Item users.yaml.example users.yaml }
+notepad users.yaml
+```
 
-**2025年08月12日**，B站粉丝牌（粉丝勋章）新规则发布, 之前的脚本已不可用  
-🔗 [查看官方公告](https://www.bilibili.com/opus/1100097465625870441)
+填好 `access_key`，确认 `white_uid` 和 `banned_uid`。两者均为 0 时处理账号下全部符合条件的勋章。多个账号可分别配置。
 
-#### 白嫖获取经验方式
+从旧版升级时，将以下字段合并到 `users.yaml`，每项只保留一份。缺少的互动开关默认关闭。
 
-1. **观看直播**：每日每观看五分钟可获得 6 亲密度，最多可获得 30 亲密度（**必须主播开播**）
-2. **视频投币**：1 硬币 = 10 亲密度，每日上限 100 亲密度
+```yaml
+AUTO_LIGHT: 1
+AUTO_LIKE: 1
+LIKE_MODE: api
+AUTO_DANMAKU: 1
+WATCHINGLIVE: 32
+WATCH_CONCURRENCY: 1
+WATCH_CYCLE_MINUTES: 16
+HEARTBEAT_INTERVAL_SECONDS: 20
+```
 
-#### 项目功能
+```powershell
+# 只读查询，房间号可替换
+.\.venv\Scripts\python.exe check_medal_progress.py 8578319
+.\.venv\Scripts\python.exe check_medal_progress.py --balances
 
-本项目帮助用户**自动实现每日观看直播**，获得亲密度，自动升级勋章。
+# 确认配置后启动常驻程序，按 Ctrl+C 停止
+.\.venv\Scripts\python.exe main.py
+```
 
+- 开播扫描、直播互动、观看分别调度。每轮扫描结束 3 分钟后再扫描。先尝试点亮未亮的房间，再做点赞奖励，单账号一次只启动一个点赞浏览器。观看期间仍能发现新开播的主播。
+- 观看优先分配给今天已用时长较少的主播，同等用时按权重和勋章等级排序。可用 `python generate_fansmedal_weight.py` 更新权重文件。每账号默认 `WATCH_CONCURRENCY: 1`，设为 2 可做双房间实验。三组实测均未确认两个房间同时获得奖励，建议保持 1。
+- 凌晨弹幕独立检查。每位主播每次扫描最多一条，两轮随机选用不同颜文字。跳过轮播、状态未知、未点亮和要求发 10 条才能点亮的房间。错过时段当天不补发。
+- 请保留 `interactions.sqlite3`。程序发送前先记录轮次，超时、进度未更新或重启时不会重复提交同一轮。观看结束时保存该账号和主播的本日累计用时，重启后继续核对服务端进度。强行终止时正在观看的一轮可能来不及保存。
+- 单独关闭观看可设 `WATCHINGLIVE: 0`。单独关闭公开发言可设 `AUTO_DANMAKU: 0`。配置修改后重启生效。
 
-> 💡 **提示**：因为主播开播时才能获取亲密度，所以本脚本不是定时每天执行，而是**一直在后台运行**。 。
+## 选择点赞方式
 
+默认的 `LIKE_MODE: api` 不需要浏览器。实测该方式可能收到 `-352`。也可单独选择网页模式，程序会按需启动一个独立、无界面的浏览器，核对登录账号、主播和房间后点击直播页的免费点赞按钮。只在点赞期间占用浏览器资源。网页模式需要项目扫码工具生成的同账号 `login_info.json`，不读取个人 Chrome 配置目录。
 
----
+- Windows 已安装 Chrome 时，运行 `.\.venv\Scripts\python.exe -m pip install -r requirements-browser.txt` 并设置 `LIKE_MODE: chrome`。
+- Linux 选择 `LIKE_MODE: chromium`。安装命令、资源要求和只读验证见[使用指南](用户使用指南.md#网页点赞)。
 
-# 🚀 快速开始 <a id="快速开始"></a>
+一次只使用指定的方式。网页实际上报的数量可能小于按钮点击数，程序会等待最后一笔上报，最长 20 秒，再用面板确认点亮和奖励。未确认的轮次不会重发。遇到 `-352` 等限制会暂停该账号当天的自动点赞和弹幕，修改模式、重启都不会重置暂停。
 
-> 📚 **详细使用指南**：请查看 [用户使用详细指南](用户使用指南.md) 获取完整的使用说明和配置教程
+## 本地运行看板
 
-## Windows 使用
+在项目根目录另开终端运行 `python dashboard.py`，打开 [本机看板](http://127.0.0.1:8765/)。Windows 使用虚拟环境时可运行 `.\.venv\Scripts\python.exe dashboard.py`。按 Ctrl+C 关闭看板。
 
-详细步骤请参考：[用户使用指南 - Windows 使用](用户使用指南.md#windows-使用)
+看板只读，单独启动不会运行 `main.py` 或发送互动。页面可见时每 5 秒检查主程序的本地状态和最近日志，每 3 分钟同步一次 `users.yaml` 所选账号的勋章墙，手动刷新至少间隔 30 秒。勋章墙包含名单筛选前的全部主播。任务轮次和储蓄合计只查询已点亮的灯牌。主程序在线状态依赖新版 `main.py` 写入同目录的 `.feeder-status.json`，旧程序或不同目录的实例无法识别。
 
-**快速步骤**：
-1. 安装 Python 3.12.8 和依赖
-2. 运行 `python logintool\login.py` 获取 access_key
-3. 配置 `users.yaml`
-4. 运行 `python generate_fansmedal_weight.py` 生成权重配置文件
-5. 运行 `python main.py` 启动程序
+「同时观看」显示正在执行的房间数和本账号的并发上限。「观看中」的房间在列表中置顶。请看观看轮次和储蓄的前后变化确认奖励。
 
-## Linux 使用
+## 验证与反馈
 
-详细步骤请参考：[用户使用指南 - Linux 使用](用户使用指南.md#linux-使用)
+运行 `python -m unittest discover -s tests -p "*_test.py"` 执行离线测试。详细用法见[用户使用指南](用户使用指南.md)，包括 Linux、Docker、日志示例与异常排查。
 
-## Docker 使用
+提交 [Issue](https://github.com/brestain/bili_fansmedal_feeder/issues) 时请只提供脱敏后的错误码、任务轮次和必要日志片段。请勿上传登录凭据、完整配置或本地数据库。
 
-详细步骤请参考：[用户使用指南 - Docker 使用](用户使用指南.md#docker-使用)
-
----
-
-## ⚠️ 注意事项 <a id="注意事项"></a>
-
-### 观看优先级
-
-如果存在多个正在直播的直播间，观看直播的优先级顺序：
-
-1. **权重优先**：在权重配置文件中配置的权重越大越优先
-2. **等级优先**：相同权重的，粉丝牌等级越高越优先
-
-**权重文件读取优先级**（按顺序）：
-1. `fansmedal_weight_{用户ID}.yaml` - 用户特定的权重文件（优先）
-2. `fansmedal_weight.yaml` - 通用权重文件（备用）
-3. 默认权重 100 - 如果以上文件都不存在或未配置
-
-### 效率说明
-
-- ⏱️ 每个粉丝勋章刷满经验需要 **25 分钟**
-- 📊 理论上一天最多刷满 **57 个勋章**
-- ⚠️ 实际上能刷满的勋章数量会更有限，因为：
-  - 每个主播的直播时间有限
-  - 直播时间会在晚上集中
-
-### 配置建议
-
-**多账号支持**：
-- 支持在 `users.yaml` 中配置多个账号，每个账号独立运行
-- 每个账号会生成独立的权重文件：`fansmedal_weight_{用户ID}.yaml`
-- 每个账号的日志会保存到独立的文件：`{用户ID}.log`
-
-**权重配置建议**：
-- 建议在 `fansmedal_weight_{用户ID}.yaml` 中给想要优先获得亲密度的直播间配置更高的权重
-- 如果多个账号需要共享权重配置，可以使用通用的 `fansmedal_weight.yaml`
-- 优先配置：
-  - 直播时间比较短的直播间
-  - **你特别关注的 UP 主**
-
----
-
-
-## ✨ 功能特性 <a id="功能特性"></a>
-
-- 🤖 **自动化运行**：无需手动操作，自动观看直播获取亲密度
-- ⚡ **智能调度**：根据权重和粉丝牌等级智能选择观看顺序
-- 🔄 **持续监控**：后台持续运行，实时检测开播状态
-- ⚙️ **灵活配置**：支持权重配置、白名单、黑名单等个性化设置
-- 👥 **多账号支持**：支持同时管理多个 B站账号，每个账号独立运行和配置
-
----
-## 🐛 问题反馈 <a id="问题反馈"></a>
-
-如果遇到问题，请通过以下方式反馈：
-
-- 📝 **提 Issue**：[GitHub Issues](https://github.com/brestain/bili_fansmedal_feeder/issues)
-
-> ⚠️ **提 Issue 前请明确**：
-> - 问题主题
-> - 运行日志（将`users.yaml`中的`VERBOSE_LOG`参数设为`1`之后打印的`log.txt`）
-> - 相关配置信息
-
----
-<sub>部分参考项目</sub>
-<sub>https://github.com/XiaoMiku01/fansMedalHelper</sub>
-
-<div align="center">
-
-## ⭐ 如果这个项目对你有帮助，欢迎 Star！
-
-</div>
+参考项目 [fansMedalHelper](https://github.com/XiaoMiku01/fansMedalHelper) · [MIT 许可证](LICENSE)

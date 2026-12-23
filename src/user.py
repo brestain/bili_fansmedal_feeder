@@ -5,9 +5,12 @@ import asyncio
 import uuid
 from loguru import logger
 from datetime import datetime, timedelta
+from time import monotonic
 from typing import Dict, Any
 
 import yaml
+
+from .progress import BEIJING, compare, describe, read_progress, today
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -48,8 +51,10 @@ logger.add(
 class BiliUser:
     def __init__(self, access_token: str, whiteUIDs: str = '', bannedUIDs: str = '', config: dict = {}):
         from .api import BiliApi
+        from .interactions import Interactions
 
         self.mid, self.name = 0, ""
+        self.isLogin = False
         self.access_key = access_token
         try:
             self.whiteList = list(map(lambda x: int(x if x else 0), str(whiteUIDs).split(',')))
@@ -59,16 +64,49 @@ class BiliUser:
         self.config = config
         self.medals = []
         self.medalsNeedDo = []
+        self.watch_day = today()
+        self.spent_seconds = {}
+        self.active_watches = {}
+        self.ended_watches = set()
+        self.watch_concurrency = self._get_int_config("WATCH_CONCURRENCY", 1, 1, 2)
+        self.daily_seconds = self._get_int_config("WATCHINGLIVE", 32, 0, 1440) * 60
 
         self.session = ClientSession(timeout=ClientTimeout(total=3), trust_env = True)
         self.api = BiliApi(self, self.session)
+        self.interactions = Interactions(self)
 
         self.message = []
         self.errmsg = ["错误日志："]
         self.uuids = [str(uuid.uuid4()) for _ in range(2)]
 
         self.verbose_log = bool(config.get("VERBOSE_LOG", 1))
+        self.watch_cycle_minutes = self._get_int_config(
+            "WATCH_CYCLE_MINUTES", default=16, min_value=1, max_value=120
+        )
+        self.watch_cycle_seconds = self.watch_cycle_minutes * 60
+        self.heartbeat_interval_seconds = self._get_int_config(
+            "HEARTBEAT_INTERVAL_SECONDS", default=20, min_value=1, max_value=300
+        )
+        if self.heartbeat_interval_seconds > self.watch_cycle_seconds:
+            logger.bind(user="配置").warning(
+                "HEARTBEAT_INTERVAL_SECONDS 大于单周期总时长，已自动调整为单周期总秒数"
+            )
+            self.heartbeat_interval_seconds = self.watch_cycle_seconds
         self.fansmedal_weights: Dict[str, Any] = self._load_fansmedal_weights()
+
+    def _get_int_config(self, key: str, default: int, min_value: int, max_value: int) -> int:
+        value = self.config.get(key, default)
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            logger.bind(user="配置").warning(f"{key} 配置无效，使用默认值 {default}")
+            return default
+        if parsed < min_value or parsed > max_value:
+            logger.bind(user="配置").warning(
+                f"{key} 超出范围[{min_value}, {max_value}]，使用默认值 {default}"
+            )
+            return default
+        return parsed
 
     def _load_fansmedal_weights(self) -> Dict[str, Any]:
         # 获取程序基目录（配置文件所在目录）
@@ -142,6 +180,10 @@ class BiliUser:
         return True
 
 
+    def allowed(self, target):
+        return (type(target) is int and target > 0 and target not in self.bannedList
+                and (self.whiteList == [0] or target in self.whiteList))
+
     async def getMedals(self, verbose: bool = True, show_details: bool = True):
         self.medals.clear()
         self.medalsNeedDo.clear()
@@ -168,37 +210,24 @@ class BiliUser:
             if verbose and show_details:
                 self.log.info(f"[粉丝牌 #{medal_count}] {anchor_name}")
                 self.log.info(f"  - 等级: {level}")
-                self.log.info(f"  - 今日亲密度: {today_feed}/30")
+                self.log.info(f"  - 勋章墙今日入账: {today_feed}")
                 self.log.info(f"  - 房间ID: {room_id}")
                 self.log.info(f"  - 用户ID: {target_id}")
             
-            if self.whiteList == [0]:
-                if target_id in self.bannedList:
-                    skipped_blacklist += 1
-                    if verbose and show_details:
-                        self.log.warning(f"  - 状态: 在黑名单中，已过滤")
-                    continue
+            if self.allowed(target_id):
                 self.medals.append(medal)
-                if verbose and show_details:
-                    self.log.info(f"  - 状态: 已加入待筛选列表")
+            elif target_id in self.bannedList:
+                skipped_blacklist += 1
             else:
-                if target_id in self.whiteList:
-                    self.medals.append(medal)
-                    if verbose and show_details:
-                        self.log.success(f"  - 状态: 在白名单中，已加入待筛选列表")
-                else:
-                    skipped_whitelist += 1
-                    if verbose and show_details:
-                        self.log.warning(f"  - 状态: 不在白名单中，跳过")
-        
+                skipped_whitelist += 1
+
         if verbose and show_details:
             self.log.info(f"共获取到 {medal_count} 个粉丝牌，其中 {len(self.medals)} 个进入筛选流程")
             self.log.info("=" * 60)
             self.log.info("开始检查直播间开播状态...")
         
-        # 筛选正在开播且今日亲密度 < 30 的直播间
+        # 勋章墙只提供候选房间。观看任务从详情接口按优先级逐个核对。
         checked_count = 0
-        skipped_intimacy = 0
         skipped_not_live = 0
         skipped_no_room = 0
         added_count = 0
@@ -217,16 +246,9 @@ class BiliUser:
             
             if verbose and show_details:
                 self.log.info(f"[检查 #{checked_count}/{len(self.medals)}] {anchor_name} (等级{level}, UID{target_id})")
-                self.log.info(f"  - 今日亲密度: {today_feed}")
-                self.log.info(f"  - 开播状态: {live_status} (1=正在直播, 0=未开播)")
+                self.log.info(f"  - 勋章墙今日入账: {today_feed}")
+                self.log.info(f"  - 开播状态: {live_status} (1=正在直播, 0=未开播, 2=轮播)")
                 self.log.info(f"  - 房间ID: {room_id if room_id > 0 else '未获取'}")
-            
-            # 检查亲密度
-            if today_feed >= 30:
-                skipped_intimacy += 1
-                if verbose and show_details:
-                    self.log.warning(f"  - 结果: 亲密度已满30，跳过")
-                continue
             
             # 检查直播间是否正在开播（使用新接口返回的 live_status）
             if live_status != 1:
@@ -277,14 +299,13 @@ class BiliUser:
             if skipped_whitelist > 0:
                 self.log.info(f"  - 白名单跳过: {skipped_whitelist}")
             self.log.info(f"  - 进入筛选: {len(self.medals)}")
-            self.log.info(f"  - 亲密度已满30跳过: {skipped_intimacy}")
             self.log.info(f"  - 未开播跳过: {skipped_not_live}")
             self.log.info(f"  - 无法获取房间ID跳过: {skipped_no_room}")
-            self.log.info(f"  - 最终可观看数量: {len(self.medalsNeedDo)}")
+            self.log.info(f"  - 开播候选数量: {len(self.medalsNeedDo)}")
             self.log.info("=" * 60)
             
             if self.medalsNeedDo:
-                self.log.info(f"共找到 {len(self.medalsNeedDo)} 个正在开播且亲密度<30的直播间:")
+                self.log.info(f"共找到 {len(self.medalsNeedDo)} 个开播候选直播间:")
                 for idx, medal in enumerate(self.medalsNeedDo, 1):
                     anchor_name = medal.get('anchor_info', {}).get('nick_name', '未知')
                     level = medal.get('medal', {}).get('level', 0)
@@ -301,123 +322,116 @@ class BiliUser:
             self.log.log("ERROR", "登录失败 可能是 access_key 过期 , 请重新获取")
             self.errmsg.append("登录失败 可能是 access_key 过期 , 请重新获取")
             await self.session.close()
-        else:
-            # 初始化时获取一次，用于 start() 中判断是否有需要观看的直播间
-            # 设置为 verbose=False 避免重复打印详细信息（watchinglive 中会再次获取并打印）
-            await self.getMedals(verbose=False)
 
     async def start(self):
-        if self.isLogin:
-            if self.medalsNeedDo:
-                self.log.log("INFO", f"共有 {len(self.medalsNeedDo)} 个正在开播且亲密度<30的直播间")
-            else:
-                self.log.log("WARNING", "=" * 60)
-                self.log.log("WARNING", "当前没有需要观看的直播间")
-                self.log.log("WARNING", "可能的原因:")
-                self.log.log("WARNING", "  1. 所有开播直播间的亲密度已满30")
-                self.log.log("WARNING", "  2. 没有正在开播的直播间")
-                self.log.log("WARNING", "  3. 所有直播间都无法获取开播状态")
-                self.log.log("WARNING", "将进入循环模式，每5分钟重新请求接口并筛选")
-                self.log.log("WARNING", "=" * 60)
-            # 无论是否有可观看的直播间，都进入 watchinglive 循环
-            # 这样即使当前没有直播间，也会每5分钟重新请求接口并筛选
-            await self.watchinglive()
+        if not self.isLogin:
+            return
+        jobs = []
+        if self._likes_enabled() or self.config.get("AUTO_DANMAKU") == 1:
+            self.interactions.restore_pause()
+        if self.daily_seconds or self._likes_enabled():
+            jobs.append(self.watchinglive())
+        if self.config.get("AUTO_DANMAKU") == 1:
+            self.log.info("已启用公开弹幕，仅北京时间 02:00 至 06:00 在未开播房间执行")
+            jobs.append(self.interactions.night_loop())
+        if jobs:
+            await asyncio.gather(*jobs)
+        else:
+            self.log.info("观看与互动均已关闭。")
+
+    def _likes_enabled(self):
+        return self.config.get("AUTO_LIGHT") == 1 or self.config.get("AUTO_LIKE") == 1
 
     async def sendmsg(self):
         if not self.isLogin:
             await self.session.close()
             return self.message + self.errmsg
         
-        # 不需要重新获取数据，直接使用已有的 medalsNeedDo
-        # 因为 start() 中已经获取过最新数据了
-        if self.medalsNeedDo:
-            self.message.append(f"【{self.name}】 本次观看任务完成")
-            self.message.append(f"共处理 {len(self.medalsNeedDo)} 个正在开播且亲密度<30的直播间")
-            self.message.append("观看详情：")
-            for medal in self.medalsNeedDo:
-                room_name = medal['anchor_info']['nick_name']
-                room_level = medal['medal']['level']
-                today_feed = medal['medal']['today_feed']
-                self.message.append(f"  - {room_name}（等级{room_level}，当前亲密度{today_feed}，预计获得30亲密度）")
-        else:
-            self.message.append(f"【{self.name}】 没有需要观看的直播间")
-        
+        self.message.append(f"【{self.name}】 观看已停止，实际亲密度变化请查看日志。")
         await self.session.close()
         return self.message + self.errmsg + ['---']
 
-    async def _get_medal_from_wall(self, target_id: int):
-        async for medal in self.api.getFansMedalandRoomID(verbose=False):
-            if medal.get("medal", {}).get("target_id") == target_id:
-                return medal
+    async def _progress(self, medal):
+        target = medal["medal"]["target_id"]
+        try:
+            return await read_progress(self.api, target)
+        except Exception as exc:
+            self.log.warning(f"无法核对主播 {target} 的勋章详情（{type(exc).__name__}）")
+            return None
+
+    def reset_watch_day(self):
+        day = today()
+        if self.watch_day != day:
+            self.watch_day = day
+            self.spent_seconds.clear()
+
+    async def _next_room(self, interact=False, *, candidates=None):
+        self.reset_watch_day()
+        day = self.watch_day
+        for medal in (self.medalsNeedDo if candidates is None else candidates):
+            target = medal["medal"]["target_id"]
+            name = medal["anchor_info"]["nick_name"]
+            remaining = self.daily_seconds - self.spent_seconds.get(target, 0)
+            if remaining <= 0 and not interact:
+                continue
+            before = await self._progress(medal)
+            if before is None:
+                continue
+            if before["date"] != day:
+                return None
+            if interact:
+                before = await self.interactions.run(medal, before)
+                if before is None or remaining <= 0:
+                    continue
+            task = before["task"]
+            if before["storage_full"] is None:
+                self.log.warning(f"{name} 储蓄状态未知，本轮跳过")
+                continue
+            if before["storage_full"]:
+                self.log.info(f"{name} 储蓄已满，跳过观看")
+                continue
+            if before["is_lighted"] != 1:
+                self.log.info(f"{name} 灯牌未点亮，本轮跳过观看")
+                continue
+            if (task.get("done") is None or task.get("rounds") is None
+                    or task.get("minutes") != 15):
+                self.log.warning(f"{name} 观看任务状态未知，本轮跳过")
+                continue
+            self.log.info(f"{name} {describe(before)}")
+            if task["done"] or task["rounds"] >= 2:
+                continue
+            return medal, before, min(remaining, self.watch_cycle_seconds)
         return None
 
-    async def _like_room_30_times(self, room_name: str, room_id: int, target_id: int):
-        self.log.log(
-            "WARNING",
-            f"{room_name} 亲密度没有变化, 怀疑是粉丝勋章熄灭, 现在去点赞直播间30次"
-        )
-        
-        # 点赞30次，每次间隔3秒
-        for like_count in range(1, 31):
-            try:
-                # 使用 likeInteractV3 接口点赞
-                await self.api.likeInteractV3(room_id, target_id, self.mid)
-                if self.verbose_log:
-                    self.log.info(f"{room_name} 点赞第 {like_count} 次成功")
-            except Exception as e:
-                if self.verbose_log:
-                    self.log.warning(f"{room_name} 点赞第 {like_count} 次失败: {e}")
-            
-            # 每次间隔3秒（最后一次不需要等待）
-            if like_count < 30:
-                await asyncio.sleep(3)
-        
-        self.log.log(
-            "INFO",
-            f"{room_name} 点赞30次完成"
-        )
-        
-        # 等待5秒
-        await asyncio.sleep(5)
-
-    async def _watch_room_with_checks(self, medal: dict, position: int, total_candidates: int):
+    async def _watch_room_with_checks(self, medal, before, cycle_target_seconds):
         import time
 
         room_name = medal["anchor_info"]["nick_name"]
-        room_level = medal["medal"]["level"]
-        today_feed = medal["medal"]["today_feed"]
         target_id = medal["medal"]["target_id"]
         room_id = medal["room_info"]["room_id"]
-
-        self.log.log(
-            "INFO",
-            f"开始观看 {room_name}（等级{room_level}，当前亲密度{today_feed}）",
-        )
-
+        now = datetime.now(BEIJING)
+        if now.date() != before["date"]:
+            return
+        midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        cycle_target_seconds = min(cycle_target_seconds, int((midnight - now).total_seconds()))
+        if cycle_target_seconds <= 0:
+            await asyncio.sleep(1)
+            return
+        self.log.info(f"开始观看 {room_name}，本轮最多 {self._format_watch_time(cycle_target_seconds)}")
         heart_num = 0
-        room_start_time = int(time.time())  # 每个5分钟周期的开始时间
         has_entered_room = False  # 标记是否已进入房间
-        heartbeat_interval = 30
-        cycle_heart_num = 0  # 当前周期内的心跳计数（每5分钟重置）
-        last_heartbeat_time = None  # 上次心跳的时间戳，用于计算增量时长
-        entry_timestamp = None  # entryRoom 返回的时间戳，用于第一次心跳
-        initial_intimacy = today_feed  # 记录初始亲密度，用于对比变化
-
-        while True:
-            # 每5分钟重置观看开始时间和心跳计数
-            room_start_time = int(time.time())
-            cycle_heart_num = 0
-            last_heartbeat_time = None  # 重置上次心跳时间
-            entry_timestamp = None  # 重置 entryRoom 时间戳
-            self.log.debug(f"{room_name} 开始新的5分钟周期，重置观看开始时间: {room_start_time}")
-            
-            # 先观看 5 分钟（11 个心跳，每个 30 秒）
-            # 使用更短的心跳间隔（30秒）来确保B站能正确累计观看时长
-            for heartbeat_index in range(11):  # 11个心跳，从0分钟0秒到5分钟0秒
+        heartbeat_interval = self.heartbeat_interval_seconds
+        started = monotonic()
+        room_start_time = int(time.time())
+        last_heartbeat_time = None
+        entry_timestamp = None
+        try:
+            while True:
+                if target_id in self.ended_watches:
+                    self.log.info(f"{room_name} 已下播或转为轮播，提前结束观看")
+                    break
                 heart_num += 1
-                cycle_heart_num += 1
                 seq_id = heart_num
-                is_last_heartbeat = (heartbeat_index == 10)  # 第11次心跳（索引10）是最后一次
                 
                 try:
                     # 第一次心跳前，先进入房间
@@ -425,13 +439,16 @@ class BiliUser:
                         try:
                             entry_result = await self.api.entryRoom(room_id, target_id)
                             has_entered_room = True
-                            if self.verbose_log:
-                                self.log.info(f"{room_name} 已进入直播间，entryRoom响应: {entry_result}")
-                            else:
-                                self.log.info(f"{room_name} 已进入直播间")
+                            self.log.info(f"{room_name} 已进入直播间")
                             if isinstance(entry_result, dict) and 'heartbeat_interval' in entry_result:
                                 server_interval = entry_result.get('heartbeat_interval', 60)
-                                heartbeat_interval = min(server_interval, 30)
+                                try:
+                                    server_interval = int(server_interval)
+                                    heartbeat_interval = max(
+                                        1, min(server_interval, self.heartbeat_interval_seconds)
+                                    )
+                                except (TypeError, ValueError):
+                                    heartbeat_interval = self.heartbeat_interval_seconds
                                 self.log.info(f"{room_name} 使用心跳间隔: {heartbeat_interval}秒")
                             # 保存 entryRoom 返回的时间戳，用于第一次心跳
                             if isinstance(entry_result, dict) and 'timestamp' in entry_result:
@@ -439,8 +456,10 @@ class BiliUser:
                             # 进入房间后稍等一下再发送心跳
                             await asyncio.sleep(2)
                         except Exception as e:
-                            self.log.warning(f"{room_name} 进入房间失败: {e}，继续尝试心跳")
+                            self.log.warning(f"{room_name} 进入房间失败: {type(e).__name__}，继续尝试心跳")
                     
+                    if today() != before["date"]:
+                        break
                     current_time = int(time.time())
                     
                     if last_heartbeat_time is not None:
@@ -472,19 +491,22 @@ class BiliUser:
                     # 尝试从心跳响应中更新heartbeat_interval
                     if isinstance(heartbeat_result, dict) and 'heartbeat_interval' in heartbeat_result:
                         server_interval = heartbeat_result.get('heartbeat_interval', 60)
-                        # 使用服务器返回的间隔，但不大于30秒
-                        new_interval = min(server_interval, 30)
+                        # 使用服务器返回的间隔，但不超过配置上限
+                        try:
+                            server_interval = int(server_interval)
+                            new_interval = max(
+                                1, min(server_interval, self.heartbeat_interval_seconds)
+                            )
+                        except (TypeError, ValueError):
+                            new_interval = self.heartbeat_interval_seconds
                         if new_interval != heartbeat_interval:
                             heartbeat_interval = new_interval
                             self.log.info(f"{room_name} 更新心跳间隔为: {heartbeat_interval}秒")
                     
-                    # 心跳后打印观看时长（心跳完成时的状态）
-                    # 已观看时长 = (cycle_heart_num - 1) * heartbeat_interval
-                    # 第1次心跳后：0分钟0秒，第2次心跳后：0分钟30秒，...，第11次心跳后：5分钟0秒
-                    cycle_watched_seconds = (cycle_heart_num - 1) * heartbeat_interval
+                    cycle_watched_seconds = min(int(monotonic() - started), cycle_target_seconds)
                     cycle_watched_str = self._format_watch_time(cycle_watched_seconds)
                     self.log.info(
-                        f"{room_name} 本周期已观看 {cycle_watched_str}"
+                        f"{room_name} 本周期本地计时 {cycle_watched_str}"
                     )
                 except Exception as e:
                     # 记录详细上下文以便排查
@@ -494,118 +516,38 @@ class BiliUser:
                     else:
                         drift = current_time_on_error - room_start_time
                     self.log.error(
-                        f"{room_name} 心跳#{seq_id} 失败: {e} | "
+                        f"{room_name} 心跳#{seq_id} 失败: {type(e).__name__} | "
                         f"room_id={room_id}, up_id={target_id}, "
                         f"timestamp={timestamp if 'timestamp' in locals() else 'N/A'}, "
                         f"watch_time={watch_time if 'watch_time' in locals() else 'N/A'}, "
                         f"now={current_time_on_error}, drift={drift}s"
                     )
-                    # 如果心跳失败，返回None让上层重新获取列表
-                    return None
+                    return False
                 
-                # 如果不是最后一次心跳，等待心跳间隔
-                if not is_last_heartbeat:
-                    await asyncio.sleep(heartbeat_interval)
+                elapsed_seconds = monotonic() - started
+                if elapsed_seconds >= cycle_target_seconds:
+                    break
 
-            # 5分钟周期结束，等待5秒后重新获取接口信息
-            actual_watch_time = int(time.time()) - room_start_time
-            watched_time_str = self._format_watch_time(actual_watch_time)
-            self.log.log(
-                "INFO",
-                f"{room_name} 本周期观看完成（实际时长：{watched_time_str}），等待5秒后重新获取接口信息...",
-            )
-            
-            # 等待5秒
-            await asyncio.sleep(5)
-            
+                sleep_seconds = min(heartbeat_interval, cycle_target_seconds - elapsed_seconds)
+                if sleep_seconds > 0:
+                    await asyncio.sleep(sleep_seconds)
 
-            try:
-                current_medal = await self._get_medal_from_wall(target_id)
-                if current_medal:
-                    current_intimacy = current_medal.get("medal", {}).get("today_feed", 0)
-                    intimacy_change = current_intimacy - initial_intimacy
-                    if intimacy_change > 0:
-                        self.log.info(
-                            f"{room_name} 本日亲密度变化: {initial_intimacy} -> {current_intimacy} (增加了 {intimacy_change})"
-                        )
-                    elif intimacy_change < 0:
-                        self.log.warning(
-                            f"{room_name} 本日亲密度变化: {initial_intimacy} -> {current_intimacy} (减少了 {abs(intimacy_change)})"
-                        )
-                    else:
-                        self.log.info(
-                            f"{room_name} 本日亲密度: {current_intimacy} (无变化)"
-                        )
-                    # 更新初始亲密度为当前值，用于下次对比
-                    initial_intimacy = current_intimacy
-                else:
-                    self.log.debug(f"{room_name} 无法获取最新亲密度信息")
-            except Exception as e:
-                self.log.warning(f"{room_name} 检查亲密度变化时出错: {e}")
-            
-            
-            # 5分钟周期结束，返回信号让上层重新筛选直播间
-            self.log.info(f"{room_name} 5分钟周期结束，重新筛选直播间")
-            return "rescreen"
+        finally:
+            # 本地运行时间只作为上限，包括中途失败的周期，不代表服务端有效观看。
+            elapsed = min(cycle_target_seconds, max(1, int(monotonic() - started)))
+            if self.watch_day == before["date"]:
+                self.spent_seconds[target_id] = self.spent_seconds.get(target_id, 0) + elapsed
+
+        await asyncio.sleep(5)
+        after = await self._progress(medal)
+        if after is None:
+            self.log.warning(f"{room_name} 本轮无法确认任务与亲密度变化")
+        else:
+            self.log.info(f"{room_name} {describe(after)} | {compare(before, after)}")
+        if self.spent_seconds.get(target_id, 0) >= self.daily_seconds:
+            self.log.info(f"{room_name} 已达到本地每日观看时长上限，今日停止尝试观看")
+        return True
 
     async def watchinglive(self):
-        watched_rooms = 0
-        first_run = True
-        last_room_id = None  # 记录上一次观看的直播间ID
-
-        while True:
-            # 根据配置决定是否打印详细信息
-            await self.getMedals(verbose=self.verbose_log and first_run, show_details=self.verbose_log and first_run)
-            first_run = False
-
-            if not self.medalsNeedDo:
-                # 没有需要观看的直播间，每5分钟重新请求接口并筛选一次
-                self.log.warning("当前没有在观看的直播，将在5分钟后重新请求接口并筛选...")
-                await asyncio.sleep(300)  # 等待5分钟（300秒）
-                # 继续循环，重新请求接口并筛选
-                continue
-
-            # 有可观看的直播间，开始观看流程
-            current_medal = self.medalsNeedDo[0]
-            current_room_id = current_medal["room_info"]["room_id"]
-            current_target_id = current_medal["medal"]["target_id"]
-            room_name = current_medal["anchor_info"]["nick_name"]
-            
-            # 每次更换观看直播间时，等待10秒（第一次观看时不需要等待）
-            if last_room_id is not None and current_room_id != last_room_id:
-                self.log.info(f"更换观看直播间（从 {last_room_id} 切换到 {current_room_id}），等待10秒...")
-                await asyncio.sleep(10)
-            
-            # 在开始观看前，检查粉丝牌是否已点亮
-            try:
-                medal_info = await self.api.getUserMedalInfo(self.mid, current_target_id)
-                curr_show = medal_info.get("data", {}).get("curr_show", {})
-                is_light = curr_show.get("is_light", 1)  # 默认为1（已点亮），避免误判
-                
-                if is_light == 0:
-                    # 未点亮，执行点赞30次
-                    self.log.warning(f"{room_name} 粉丝牌未点亮，开始点赞30次...")
-                    await self._like_room_30_times(room_name, current_room_id, current_target_id)
-                else:
-                    self.log.debug(f"{room_name} 粉丝牌已点亮（is_light={is_light}）")
-            except Exception as e:
-                self.log.warning(f"{room_name} 检查粉丝牌点亮状态失败: {e}，继续观看流程")
-            
-            watched_rooms += 1
-            last_room_id = current_room_id  # 更新上一次观看的直播间ID
-
-            result = await self._watch_room_with_checks(current_medal, watched_rooms, len(self.medalsNeedDo))
-            
-            # 如果观看过程中出错（返回None），立即重新请求接口并筛选
-            if result is None:
-                self.log.warning("观看过程中出现错误，立即重新请求接口并筛选直播间")
-                continue
-            
-            # 5分钟周期结束，重新筛选直播间
-            if result == "rescreen":
-                self.log.info("5分钟周期结束，重新请求接口并筛选直播间")
-                # 重新请求接口并筛选，如果配置了VERBOSE_LOG，打印筛选结果统计（不打印详细检查信息）
-                await self.getMedals(verbose=self.verbose_log, show_details=False)
-                continue
-
-        self.log.log("SUCCESS", f"观看直播任务完成，共尝试 {watched_rooms} 个直播间")
+        from .scheduler import LiveScheduler
+        await LiveScheduler(self).run()
